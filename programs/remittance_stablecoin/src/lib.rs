@@ -32,6 +32,14 @@ pub mod remittance_stablecoin {
         instructions::mint_and_transfer::handle_transfer_with_fee(ctx, amount)
     }
 
+    pub fn seize_public_funds(ctx: Context<SeizePublicFunds>, amount: u64) -> Result<()> {
+        instructions::mint_and_transfer::handle_seize_public_funds(ctx, amount)
+    }
+
+    pub fn approve_confidential_account(ctx: Context<ApproveConfidentialAccount>) -> Result<()> {
+        instructions::confidential::handle_approve_confidential_account(ctx)
+    }
+
     pub fn thaw_kyc_account(ctx: Context<ThawKycAccount>) -> Result<()> {
         instructions::kyc::handle_thaw_kyc_account(ctx)
     }

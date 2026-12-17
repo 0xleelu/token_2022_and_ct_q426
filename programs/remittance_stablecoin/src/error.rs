@@ -20,4 +20,8 @@ pub enum StablecoinError {
     InvalidState,
     #[msg("token account does not belong to the expected mint")]
     MintMismatch,
+    #[msg("confidential transfers are not enabled on this mint")]
+    ConfidentialNotEnabled,
+    #[msg("permanent delegate is not enabled on this mint")]
+    PermanentDelegateNotEnabled,
 }

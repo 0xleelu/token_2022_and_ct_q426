@@ -1,7 +1,9 @@
+pub mod confidential;
 pub mod create_mint;
 pub mod kyc;
 pub mod mint_and_transfer;
 
+pub use confidential::*;
 pub use create_mint::*;
 pub use kyc::*;
 pub use mint_and_transfer::*;
