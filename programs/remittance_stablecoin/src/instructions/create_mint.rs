@@ -1,19 +1,25 @@
 use anchor_lang::{
     prelude::*,
+    solana_program::program::invoke,
     system_program::{create_account, CreateAccount},
 };
 use anchor_spl::{
     token_2022::{initialize_mint2, InitializeMint2, Token2022},
     token_2022_extensions::{
         default_account_state_initialize, metadata_pointer_initialize,
-        mint_close_authority_initialize, token_metadata_initialize, transfer_fee_initialize,
-        DefaultAccountStateInitialize, MetadataPointerInitialize, MintCloseAuthorityInitialize,
-        TokenMetadataInitialize, TransferFeeInitialize,
+        mint_close_authority_initialize, permanent_delegate_initialize, token_metadata_initialize,
+        transfer_fee_initialize, DefaultAccountStateInitialize, MetadataPointerInitialize,
+        MintCloseAuthorityInitialize, PermanentDelegateInitialize, TokenMetadataInitialize,
+        TransferFeeInitialize,
     },
 };
 use spl_pod::optional_keys::OptionalNonZeroPubkey;
 use spl_token_2022_interface::{
-    extension::ExtensionType,
+    extension::{
+        confidential_transfer::instruction as ct_ix,
+        confidential_transfer_fee::instruction as ctf_ix, ExtensionType,
+    },
+    solana_zk_sdk::encryption::pod::elgamal::PodElGamalPubkey,
     state::{AccountState, Mint as SplMint},
 };
 use spl_token_metadata_interface::state::TokenMetadata;
@@ -32,6 +38,14 @@ pub struct CreateMintParams {
     pub symbol: String,
     pub uri: String,
     pub kyc_authority: Pubkey,
+    pub seizure_authority: Pubkey,
+    pub ct_authority: Pubkey,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct ConfidentialInitParams {
+    pub auditor_elgamal_pubkey: Option<[u8; 32]>,
+    pub withdraw_fee_elgamal_pubkey: [u8; 32],
 }
 
 #[derive(Accounts)]
@@ -56,18 +70,42 @@ pub struct CreateMint<'info> {
 }
 
 pub fn handle_create_mint_v1(ctx: Context<CreateMint>, params: CreateMintParams) -> Result<()> {
+    initialize_mint_with_extensions(ctx, params, None)
+}
+
+pub fn handle_create_mint_v2(
+    ctx: Context<CreateMint>,
+    params: CreateMintParams,
+    confidential: ConfidentialInitParams,
+) -> Result<()> {
+    initialize_mint_with_extensions(ctx, params, Some(confidential))
+}
+
+fn initialize_mint_with_extensions(
+    ctx: Context<CreateMint>,
+    params: CreateMintParams,
+    confidential: Option<ConfidentialInitParams>,
+) -> Result<()> {
+    let is_v2 = confidential.is_some();
     let mint_key = ctx.accounts.mint.key();
     let config_key = ctx.accounts.config.key();
     let token_program_key = ctx.accounts.token_program.key();
     let config_bump = ctx.bumps.config;
 
-    let mint_space = ExtensionType::try_calculate_account_len::<SplMint>(&[
+    let mut extensions = vec![
         ExtensionType::TransferFeeConfig,
         ExtensionType::MetadataPointer,
         ExtensionType::DefaultAccountState,
         ExtensionType::MintCloseAuthority,
-    ])
-    .map_err(|_| error!(StablecoinError::ArithmeticOverflow))?;
+    ];
+    if is_v2 {
+        extensions.push(ExtensionType::PermanentDelegate);
+        extensions.push(ExtensionType::ConfidentialTransferMint);
+        extensions.push(ExtensionType::ConfidentialTransferFeeConfig);
+    }
+
+    let mint_space = ExtensionType::try_calculate_account_len::<SplMint>(&extensions)
+        .map_err(|_| error!(StablecoinError::ArithmeticOverflow))?;
 
     let update_authority: OptionalNonZeroPubkey = Some(config_key)
         .try_into()
@@ -149,6 +187,42 @@ pub fn handle_create_mint_v1(ctx: Context<CreateMint>, params: CreateMintParams)
         Some(&config_key),
     )?;
 
+    if let Some(ct) = confidential {
+        permanent_delegate_initialize(
+            CpiContext::new(
+                token_program_key,
+                PermanentDelegateInitialize {
+                    token_program_id: ctx.accounts.token_program.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                },
+            ),
+            &config_key,
+        )?;
+
+        // approve_policy = manual  ->  auto_approve_new_accounts = false
+        let auditor_pod: Option<PodElGamalPubkey> = ct
+            .auditor_elgamal_pubkey
+            .map(|bytes| bytemuck::cast::<[u8; 32], PodElGamalPubkey>(bytes));
+        let init_ct_ix = ct_ix::initialize_mint(
+            &token_program_key,
+            &mint_key,
+            Some(config_key),
+            false,
+            auditor_pod,
+        )?;
+        invoke(&init_ct_ix, &[ctx.accounts.mint.to_account_info()])?;
+
+        let withdraw_fee_pod: PodElGamalPubkey =
+            bytemuck::cast::<[u8; 32], PodElGamalPubkey>(ct.withdraw_fee_elgamal_pubkey);
+        let init_ctf_ix = ctf_ix::initialize_confidential_transfer_fee_config(
+            &token_program_key,
+            &mint_key,
+            Some(config_key),
+            &withdraw_fee_pod,
+        )?;
+        invoke(&init_ctf_ix, &[ctx.accounts.mint.to_account_info()])?;
+    }
+
     initialize_mint2(
         CpiContext::new(
             token_program_key,
@@ -183,7 +257,12 @@ pub fn handle_create_mint_v1(ctx: Context<CreateMint>, params: CreateMintParams)
     cfg.mint = mint_key;
     cfg.issuer = ctx.accounts.issuer.key();
     cfg.kyc_authority = params.kyc_authority;
+    cfg.seizure_authority = params.seizure_authority;
+    cfg.ct_authority = params.ct_authority;
     cfg.decimals = params.decimals;
+    cfg.version = if is_v2 { 2 } else { 1 };
+    cfg.confidential_enabled = is_v2;
+    cfg.permanent_delegate_enabled = is_v2;
     cfg.bump = config_bump;
     Ok(())
 }

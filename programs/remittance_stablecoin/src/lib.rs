@@ -16,6 +16,14 @@ pub mod remittance_stablecoin {
         instructions::create_mint::handle_create_mint_v1(ctx, params)
     }
 
+    pub fn create_mint_v2(
+        ctx: Context<CreateMint>,
+        params: CreateMintParams,
+        confidential: ConfidentialInitParams,
+    ) -> Result<()> {
+        instructions::create_mint::handle_create_mint_v2(ctx, params, confidential)
+    }
+
     pub fn mint_to(ctx: Context<MintTokens>, amount: u64) -> Result<()> {
         instructions::mint_and_transfer::handle_mint_to(ctx, amount)
     }
